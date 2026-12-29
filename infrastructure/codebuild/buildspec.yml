@@ -1,0 +1,34 @@
+# Single buildspec for every CodeBuild action in aws-hpc-deploy-pipeline.
+# The pipeline action sets STEP (and ENVIRONMENT where relevant); run-step.sh dispatches.
+version: 0.2
+
+env:
+  shell: bash
+  variables:
+    PCLUSTER_VERSION: "3.16.4"
+  exported-variables:
+    - DEPLOYMENT_ID
+    - STEP_RESULT
+
+phases:
+  install:
+    runtime-versions:
+      python: 3.12
+      nodejs: 20          # the ParallelCluster CLI needs Node.js for CDK synthesis
+    commands:
+      - python -m pip install --quiet --upgrade pip
+      - python -m pip install --quiet -r requirements-pipeline.txt
+  build:
+    commands:
+      - export SOURCE_COMMIT_SHA="${CODEBUILD_RESOLVED_SOURCE_VERSION:-${SOURCE_COMMIT_SHA:-unknown}}"
+      - bash scripts/pipeline/run-step.sh "${STEP:?STEP is required}"
+
+reports:
+  unit-tests:
+    files: ["reports/junit-*.xml"]
+    file-format: JUNITXML
+
+artifacts:
+  files:
+    - reports/**/*
+    - evidence/**/*

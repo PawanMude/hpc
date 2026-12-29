@@ -1,0 +1,94 @@
+# AWS ParallelCluster 3.x cluster configuration TEMPLATE.
+# scripts/04-deploy-cluster.sh renders the dollar-brace placeholders from CloudFormation outputs
+# into state/<env>/cluster-config.rendered.yaml and validates it with the
+# ParallelCluster schema before calling `pcluster create-cluster`.
+Region: ${REGION}
+Image:
+  Os: ${OS}
+HeadNode:
+  InstanceType: ${HEAD_NODE_INSTANCE_TYPE}
+  Networking:
+    SubnetId: ${PUBLIC_SUBNET_ID}
+    AdditionalSecurityGroups:
+      - ${LUSTRE_CLIENT_SG_ID}
+  Ssh:
+    # No key pair. SSH only from inside the VPC; operators use SSM Session Manager.
+    AllowedIps: ${VPC_CIDR}
+  LocalStorage:
+    RootVolume:
+      Encrypted: true
+      VolumeType: gp3
+  Iam:
+    AdditionalIamPolicies:
+      - Policy: arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+    S3Access:
+      - BucketName: ${REGISTRY_BUCKET}
+        KeyName: artifacts/${ENVIRONMENT}/${DEPLOYMENT_ID}/*
+        EnableWriteAccess: false
+      - BucketName: ${REGISTRY_BUCKET}
+        KeyName: evidence/${ENVIRONMENT}/${DEPLOYMENT_ID}/*
+        EnableWriteAccess: true
+  Imds:
+    Secured: true
+Scheduling:
+  Scheduler: slurm
+  SlurmSettings:
+    ScaledownIdletime: ${SCALEDOWN_IDLETIME}
+    # No Route 53 private hosted zone: nodes use EC2 hostnames. Saves the hosted-zone charge and
+    # means neither pipeline needs Route 53 permissions.
+    Dns:
+      DisableManagedDns: true
+      UseEc2Hostnames: true
+  SlurmQueues:
+    - Name: gpu
+      CapacityType: ONDEMAND
+      Networking:
+        SubnetIds:
+          - ${PRIVATE_SUBNET_ID}
+        AdditionalSecurityGroups:
+          - ${LUSTRE_CLIENT_SG_ID}
+      ComputeSettings:
+        LocalStorage:
+          RootVolume:
+            Encrypted: true
+            VolumeType: gp3
+      ComputeResources:
+        - Name: gpu-node
+          Instances:
+            - InstanceType: ${GPU_INSTANCE_TYPE}
+          MinCount: ${GPU_MIN_COUNT}
+          MaxCount: ${GPU_MAX_COUNT}
+      Iam:
+        AdditionalIamPolicies:
+          - Policy: arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+SharedStorage:
+  # Existing, independently managed FSx for Lustre file system.
+  # With FileSystemId, only Name, StorageType, MountDir and FileSystemId are allowed.
+  # ParallelCluster never creates or deletes an existing file system.
+  - Name: fsx-lustre
+    MountDir: ${FSX_MOUNT_DIR}
+    StorageType: FsxLustre
+    FsxLustreSettings:
+      FileSystemId: ${FSX_FILE_SYSTEM_ID}
+Monitoring:
+  Logs:
+    CloudWatch:
+      Enabled: true
+      RetentionInDays: 14
+      DeletionPolicy: Delete
+  Dashboards:
+    CloudWatch:
+      Enabled: false
+Tags:
+  - Key: Project
+    Value: ${PROJECT}
+  - Key: DeploymentId
+    Value: ${DEPLOYMENT_ID}
+  - Key: ManagedBy
+    Value: ${MANAGED_BY}
+  - Key: CreatedByScript
+    Value: "true"
+  - Key: Environment
+    Value: ${ENVIRONMENT}
+  - Key: CreationDate
+    Value: "${CREATION_DATE}"

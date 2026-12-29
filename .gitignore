@@ -1,0 +1,23 @@
+# Never commit deployment state, manifests, credentials or keys.
+state/*
+!state/README.md
+evidence/*
+!evidence/README.md
+reports/*
+!reports/README.md
+manifest*.json
+*.sha256
+*.sig.json
+*.pem
+*.key
+.env
+.env.*
+*.tfstate
+.aws/
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+node_modules/
+tests/mermaid/node_modules/

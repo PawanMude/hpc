@@ -1,0 +1,475 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  aws-hpc-parallelcluster CONTROL PLANE - IAM roles for the creation pipeline. Each CodeBuild
+  stage class gets its own role: static checks have no infrastructure permissions, deploy can
+  create but cannot delete the independent FSx file system, validation can only run SSM
+  commands on this project's instances, and the teardown trigger can only start the staging
+  destroy pipeline. Termination roles live in the hpc-terminate repository.
+
+Parameters:
+  Project:
+    Type: String
+    Default: aws-hpc-parallelcluster
+  RegistryBucketName:
+    Type: String
+  RegistryKeyArn:
+    Type: String
+  ManifestSigningKeyArn:
+    Type: String
+  TeardownSigningKeyArn:
+    Type: String
+  ArtifactBucketName:
+    Type: String
+    Description: CodePipeline artifact bucket (created by the pipeline stack bootstrap).
+  CodeConnectionArn:
+    Type: String
+    Description: ARN of the GitHub connection (AWS CodeConnections), completed in the console.
+  StagingDestroyPipelineName:
+    Type: String
+    Default: aws-hpc-staging-destroy-pipeline
+
+Resources:
+  PipelineServiceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: aws-hpc-deploy-pipeline-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: codepipeline.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: {"aws:SourceAccount": !Ref AWS::AccountId}
+      Policies:
+        - PolicyName: pipeline
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: Artifacts
+                Effect: Allow
+                Action: [s3:GetObject, s3:GetObjectVersion, s3:PutObject, s3:GetBucketVersioning, s3:GetBucketLocation, s3:ListBucket]
+                Resource:
+                  - !Sub "arn:aws:s3:::${ArtifactBucketName}"
+                  - !Sub "arn:aws:s3:::${ArtifactBucketName}/*"
+              - Sid: RunBuilds
+                Effect: Allow
+                Action: [codebuild:StartBuild, codebuild:BatchGetBuilds]
+                Resource: !Sub "arn:aws:codebuild:${AWS::Region}:${AWS::AccountId}:project/aws-hpc-deploy-*"
+              - Sid: GitHubSource
+                Effect: Allow
+                Action: [codeconnections:UseConnection, codestar-connections:UseConnection]
+                Resource: !Ref CodeConnectionArn
+      Tags:
+        - {Key: Project, Value: !Ref Project}
+        - {Key: Component, Value: control-plane}
+
+  # ---------- Static validation, security checks, unit tests, cost estimate ----------
+  StaticCheckRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: aws-hpc-deploy-static-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: codebuild.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: {"aws:SourceAccount": !Ref AWS::AccountId}
+      Policies:
+        - PolicyName: static
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: BuildLogs
+                Effect: Allow
+                Action: [logs:CreateLogGroup, logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/codebuild/aws-hpc-deploy-*"
+              - Sid: PipelineArtifacts
+                Effect: Allow
+                Action: [s3:GetObject, s3:GetObjectVersion, s3:PutObject]
+                Resource: !Sub "arn:aws:s3:::${ArtifactBucketName}/*"
+              - Sid: PriceListReadOnly
+                Effect: Allow
+                Action: [pricing:GetProducts, pricing:DescribeServices]
+                Resource: "*"
+              - Sid: CloudFormationTemplateValidation
+                Effect: Allow
+                Action: [cloudformation:ValidateTemplate]
+                Resource: "*"
+              - Sid: ReportsWrite
+                Effect: Allow
+                Action: [s3:PutObject, s3:GetObject]
+                Resource: !Sub "arn:aws:s3:::${RegistryBucketName}/reports/*"
+              - Sid: RegistryEncryption
+                Effect: Allow
+                Action: [kms:Decrypt, kms:GenerateDataKey]
+                Resource: !Ref RegistryKeyArn
+      Tags:
+        - {Key: Project, Value: !Ref Project}
+        - {Key: Component, Value: control-plane}
+
+  # ---------- Environment deployment (staging and production) ----------
+  DeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: aws-hpc-deploy-infra-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: codebuild.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: {"aws:SourceAccount": !Ref AWS::AccountId}
+      ManagedPolicyArns:
+        - !Ref ParallelClusterUserPolicy
+        - !Ref ParallelClusterIamPolicy
+      Policies:
+        - PolicyName: deploy-environment
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: BuildLogs
+                Effect: Allow
+                Action: [logs:CreateLogGroup, logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/codebuild/aws-hpc-deploy-*"
+              - Sid: PipelineArtifacts
+                Effect: Allow
+                Action: [s3:GetObject, s3:GetObjectVersion, s3:PutObject]
+                Resource: !Sub "arn:aws:s3:::${ArtifactBucketName}/*"
+              - Sid: RegistryEncryption
+                Effect: Allow
+                Action: [kms:Decrypt, kms:GenerateDataKey]
+                Resource: !Ref RegistryKeyArn
+              - Sid: OnlyUsEast1
+                Effect: Deny
+                NotAction: [iam:*, sts:*, budgets:*, pricing:*, cloudfront:*, route53:*, organizations:*, support:*]
+                Resource: "*"
+                Condition:
+                  StringNotEquals: {"aws:RequestedRegion": us-east-1}
+              - Sid: NetworkCreate
+                Effect: Allow
+                Action:
+                  - ec2:CreateVpc
+                  - ec2:ModifyVpcAttribute
+                  - ec2:CreateSubnet
+                  - ec2:ModifySubnetAttribute
+                  - ec2:CreateInternetGateway
+                  - ec2:AttachInternetGateway
+                  - ec2:CreateRouteTable
+                  - ec2:CreateRoute
+                  - ec2:AssociateRouteTable
+                  - ec2:CreateNatGateway
+                  - ec2:CreateVpcEndpoint
+                  - ec2:ModifyVpcEndpoint
+                Resource: "*"
+                Condition:
+                  StringEquals: {"aws:RequestedRegion": us-east-1}
+              - Sid: FsxCreateAndDescribe
+                Effect: Allow
+                Action: [fsx:CreateFileSystem, fsx:TagResource, fsx:DescribeFileSystems, fsx:ListTagsForResource]
+                Resource: "*"
+              - Sid: FsxServiceLinkedRole
+                Effect: Allow
+                Action: [iam:CreateServiceLinkedRole, iam:AttachRolePolicy, iam:PutRolePolicy]
+                Resource: !Sub "arn:aws:iam::${AWS::AccountId}:role/aws-service-role/*fsx.amazonaws.com/*"
+                Condition:
+                  StringLike: {"iam:AWSServiceName": ["fsx.amazonaws.com", "s3.data-source.lustre.fsx.amazonaws.com"]}
+              - Sid: NeverDeleteFsxFromCreationRepo
+                Effect: Deny
+                Action: [fsx:DeleteFileSystem, fsx:UpdateFileSystem]
+                Resource: "*"
+              - Sid: NeverDeleteEnvironmentStacksFromCreationRepo
+                Effect: Deny
+                Action: cloudformation:DeleteStack
+                Resource:
+                  - !Sub "arn:aws:cloudformation:*:${AWS::AccountId}:stack/hpc-*-network/*"
+                  - !Sub "arn:aws:cloudformation:*:${AWS::AccountId}:stack/hpc-*-fsx/*"
+                  - !Sub "arn:aws:cloudformation:*:${AWS::AccountId}:stack/hpc-*-monitoring/*"
+                  - !Sub "arn:aws:cloudformation:*:${AWS::AccountId}:stack/aws-hpc-*/*"
+              - Sid: Monitoring
+                Effect: Allow
+                Action: [budgets:ModifyBudget, budgets:ViewBudget, budgets:TagResource, cloudwatch:PutMetricAlarm, cloudwatch:DescribeAlarms, cloudwatch:TagResource]
+                Resource: "*"
+              - Sid: ManifestRegistryWrite
+                Effect: Allow
+                Action: [s3:PutObject, s3:GetObject, s3:GetObjectVersion]
+                Resource:
+                  - !Sub "arn:aws:s3:::${RegistryBucketName}/manifests/*"
+                  - !Sub "arn:aws:s3:::${RegistryBucketName}/state/*"
+                  - !Sub "arn:aws:s3:::${RegistryBucketName}/artifacts/*"
+                  - !Sub "arn:aws:s3:::${RegistryBucketName}/evidence/*"
+                  - !Sub "arn:aws:s3:::${RegistryBucketName}/reports/*"
+              - Sid: ManifestRegistryList
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub "arn:aws:s3:::${RegistryBucketName}"
+              - Sid: SignManifests
+                Effect: Allow
+                Action: kms:GenerateMac
+                Resource: !Ref ManifestSigningKeyArn
+              - Sid: Identity
+                Effect: Allow
+                Action: [sts:GetCallerIdentity, pricing:GetProducts]
+                Resource: "*"
+      Tags:
+        - {Key: Project, Value: !Ref Project}
+        - {Key: Component, Value: control-plane}
+
+  # Base "pcluster user" policy from the AWS ParallelCluster user guide
+  # (iam-roles-in-parallelcluster-v3), limited to this account. EFS and Secrets Manager
+  # statements are dropped because this cluster uses neither.
+  ParallelClusterUserPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: aws-hpc-pcluster-user
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Sid: EC2Read, Effect: Allow, Action: ["ec2:Describe*"], Resource: "*"}
+          - Sid: EC2Write
+            Effect: Allow
+            Action:
+              - ec2:AllocateAddress
+              - ec2:AssociateAddress
+              - ec2:AttachNetworkInterface
+              - ec2:AuthorizeSecurityGroupEgress
+              - ec2:AuthorizeSecurityGroupIngress
+              - ec2:CreateFleet
+              - ec2:CreateLaunchTemplate
+              - ec2:CreateLaunchTemplateVersion
+              - ec2:CreateNetworkInterface
+              - ec2:CreatePlacementGroup
+              - ec2:CreateSecurityGroup
+              - ec2:CreateSnapshot
+              - ec2:CreateTags
+              - ec2:DeleteTags
+              - ec2:CreateVolume
+              - ec2:DeleteLaunchTemplate
+              - ec2:DeleteNetworkInterface
+              - ec2:DeletePlacementGroup
+              - ec2:DeleteSecurityGroup
+              - ec2:DeleteVolume
+              - ec2:DisassociateAddress
+              - ec2:ModifyLaunchTemplate
+              - ec2:ModifyNetworkInterfaceAttribute
+              - ec2:ModifyVolume
+              - ec2:ModifyVolumeAttribute
+              - ec2:ReleaseAddress
+              - ec2:RevokeSecurityGroupEgress
+              - ec2:RevokeSecurityGroupIngress
+              - ec2:RunInstances
+              - ec2:TerminateInstances
+            Resource: "*"
+          - Sid: DynamoDB
+            Effect: Allow
+            Action: [dynamodb:DescribeTable, dynamodb:ListTagsOfResource, dynamodb:CreateTable, dynamodb:DeleteTable, dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:Query, dynamodb:TagResource, dynamodb:UntagResource]
+            Resource: !Sub "arn:aws:dynamodb:*:${AWS::AccountId}:table/parallelcluster-*"
+          - Sid: Route53HostedZones
+            Effect: Allow
+            Action: [route53:ChangeResourceRecordSets, route53:ChangeTagsForResource, route53:CreateHostedZone, route53:DeleteHostedZone, route53:GetChange, route53:GetHostedZone, route53:ListResourceRecordSets, route53:ListQueryLoggingConfigs]
+            Resource: "*"
+          - {Sid: CloudFormation, Effect: Allow, Action: ["cloudformation:*"], Resource: "*"}
+          - Sid: CloudWatch
+            Effect: Allow
+            Action: [cloudwatch:PutDashboard, cloudwatch:ListDashboards, cloudwatch:DeleteDashboards, cloudwatch:GetDashboard, cloudwatch:PutMetricAlarm, cloudwatch:DeleteAlarms, cloudwatch:DescribeAlarms, cloudwatch:PutCompositeAlarm, cloudwatch:TagResource, cloudwatch:UntagResource]
+            Resource: "*"
+          - Sid: IamRead
+            Effect: Allow
+            Action: [iam:GetRole, iam:GetRolePolicy, iam:GetPolicy, iam:SimulatePrincipalPolicy, iam:GetInstanceProfile]
+            Resource:
+              - !Sub "arn:aws:iam::${AWS::AccountId}:role/*"
+              - !Sub "arn:aws:iam::${AWS::AccountId}:policy/*"
+              - "arn:aws:iam::aws:policy/*"
+              - !Sub "arn:aws:iam::${AWS::AccountId}:instance-profile/*"
+          - Sid: IamInstanceProfile
+            Effect: Allow
+            Action: [iam:CreateInstanceProfile, iam:DeleteInstanceProfile, iam:AddRoleToInstanceProfile, iam:RemoveRoleFromInstanceProfile]
+            Resource: !Sub "arn:aws:iam::${AWS::AccountId}:instance-profile/parallelcluster/*"
+          - Sid: IamPassRole
+            Effect: Allow
+            Action: iam:PassRole
+            Resource: !Sub "arn:aws:iam::${AWS::AccountId}:role/parallelcluster/*"
+            Condition:
+              StringEqualsIfExists:
+                iam:PassedToService: [lambda.amazonaws.com, ec2.amazonaws.com, spotfleet.amazonaws.com]
+          - Sid: Lambda
+            Effect: Allow
+            Action: [lambda:CreateFunction, lambda:DeleteFunction, lambda:GetFunctionConfiguration, lambda:GetFunction, lambda:InvokeFunction, lambda:AddPermission, lambda:RemovePermission, lambda:UpdateFunctionConfiguration, lambda:TagResource, lambda:ListTags, lambda:UntagResource]
+            Resource:
+              - !Sub "arn:aws:lambda:*:${AWS::AccountId}:function:parallelcluster-*"
+              - !Sub "arn:aws:lambda:*:${AWS::AccountId}:function:pcluster-*"
+          - Sid: S3ResourcesBucket
+            Effect: Allow
+            Action: ["s3:*"]
+            Resource: ["arn:aws:s3:::parallelcluster-*", "arn:aws:s3:::aws-parallelcluster-*"]
+          - Sid: S3ParallelClusterReadOnly
+            Effect: Allow
+            Action: ["s3:Get*", "s3:List*"]
+            Resource: "arn:aws:s3:::*-aws-parallelcluster*"
+          - Sid: CloudWatchLogs
+            Effect: Allow
+            Action: [logs:DeleteLogGroup, logs:PutRetentionPolicy, logs:DescribeLogGroups, logs:CreateLogGroup, logs:TagResource, logs:UntagResource, logs:FilterLogEvents, logs:GetLogEvents, logs:CreateExportTask, logs:DescribeLogStreams, logs:DescribeExportTasks, logs:DescribeMetricFilters, logs:PutMetricFilter, logs:DeleteMetricFilter, logs:ListTagsForResource]
+            Resource: "*"
+          - Sid: ResourceGroupRead
+            Effect: Allow
+            Action: [resource-groups:ListGroupResources, resource-groups:GetGroupConfiguration, tag:GetResources]
+            Resource: "*"
+          - Sid: FsxDescribe
+            Effect: Allow
+            Action: [fsx:DescribeFileCaches, fsx:DescribeFileSystems]
+            Resource: "*"
+
+  # "Privileged IAM access mode" additions from the same guide, limited to the
+  # /parallelcluster/ role path that ParallelCluster uses for the roles it creates.
+  ParallelClusterIamPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: aws-hpc-pcluster-iam
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: IamRole
+            Effect: Allow
+            Action: [iam:CreateServiceLinkedRole, iam:DeleteRole, iam:TagRole, iam:UntagRole, iam:CreateRole, iam:PutRolePolicy, iam:DeleteRolePolicy]
+            Resource: !Sub "arn:aws:iam::${AWS::AccountId}:role/parallelcluster/*"
+          - Sid: IamPolicy
+            Effect: Allow
+            Action: [iam:AttachRolePolicy, iam:DetachRolePolicy]
+            Resource: !Sub "arn:aws:iam::${AWS::AccountId}:role/parallelcluster/*"
+            Condition:
+              ArnLike:
+                iam:PolicyARN:
+                  - !Sub "arn:aws:iam::${AWS::AccountId}:policy/parallelcluster*"
+                  - !Sub "arn:aws:iam::${AWS::AccountId}:policy/parallelcluster/*"
+                  - arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy
+                  - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+                  - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+
+  # ---------- Cluster validation (Slurm, FSx, GPU workloads via SSM) ----------
+  ValidateRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: aws-hpc-deploy-validate-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: codebuild.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: {"aws:SourceAccount": !Ref AWS::AccountId}
+      Policies:
+        - PolicyName: validate
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: BuildLogs
+                Effect: Allow
+                Action: [logs:CreateLogGroup, logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/codebuild/aws-hpc-deploy-*"
+              - Sid: PipelineArtifacts
+                Effect: Allow
+                Action: [s3:GetObject, s3:GetObjectVersion, s3:PutObject]
+                Resource: !Sub "arn:aws:s3:::${ArtifactBucketName}/*"
+              - Sid: RegistryEncryption
+                Effect: Allow
+                Action: [kms:Decrypt, kms:GenerateDataKey]
+                Resource: !Ref RegistryKeyArn
+              - Sid: RunCommandOnProjectInstancesOnly
+                Effect: Allow
+                Action: ssm:SendCommand
+                Resource: !Sub "arn:aws:ec2:us-east-1:${AWS::AccountId}:instance/*"
+                Condition:
+                  StringEquals: {"ssm:resourceTag/Project": !Ref Project}
+              - Sid: RunShellScriptDocument
+                Effect: Allow
+                Action: ssm:SendCommand
+                Resource: arn:aws:ssm:us-east-1::document/AWS-RunShellScript
+              - Sid: ReadCommandResults
+                Effect: Allow
+                Action: [ssm:GetCommandInvocation, ssm:ListCommandInvocations, ssm:DescribeInstanceInformation]
+                Resource: "*"
+              - Sid: ReadOnlyDiscovery
+                Effect: Allow
+                Action: [ec2:Describe*, fsx:Describe*, fsx:ListTagsForResource, cloudformation:Describe*, cloudformation:List*, cloudformation:GetTemplate, dynamodb:GetItem, dynamodb:DescribeTable, dynamodb:Query, logs:DescribeLogGroups, logs:FilterLogEvents, logs:GetLogEvents, tag:GetResources, sts:GetCallerIdentity, pricing:GetProducts, budgets:ViewBudget]
+                Resource: "*"
+              - Sid: EvidenceAndManifests
+                Effect: Allow
+                Action: [s3:PutObject, s3:GetObject, s3:GetObjectVersion]
+                Resource:
+                  - !Sub "arn:aws:s3:::${RegistryBucketName}/artifacts/*"
+                  - !Sub "arn:aws:s3:::${RegistryBucketName}/evidence/*"
+                  - !Sub "arn:aws:s3:::${RegistryBucketName}/reports/*"
+                  - !Sub "arn:aws:s3:::${RegistryBucketName}/state/*"
+                  - !Sub "arn:aws:s3:::${RegistryBucketName}/manifests/*"
+              - Sid: SignManifests
+                Effect: Allow
+                Action: [kms:GenerateMac, kms:VerifyMac]
+                Resource: !Ref ManifestSigningKeyArn
+      Tags:
+        - {Key: Project, Value: !Ref Project}
+        - {Key: Component, Value: control-plane}
+
+  # ---------- Stage 14: hand staging termination to hpc-terminate ----------
+  TeardownTriggerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: aws-hpc-deploy-teardown-trigger-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: codebuild.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: {"aws:SourceAccount": !Ref AWS::AccountId}
+      Policies:
+        - PolicyName: trigger-staging-destroy-only
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: BuildLogs
+                Effect: Allow
+                Action: [logs:CreateLogGroup, logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/codebuild/aws-hpc-deploy-*"
+              - Sid: PipelineArtifacts
+                Effect: Allow
+                Action: [s3:GetObject, s3:GetObjectVersion, s3:PutObject]
+                Resource: !Sub "arn:aws:s3:::${ArtifactBucketName}/*"
+              - Sid: RegistryEncryption
+                Effect: Allow
+                Action: [kms:Decrypt, kms:GenerateDataKey]
+                Resource: !Ref RegistryKeyArn
+              - Sid: StartStagingDestroyPipelineOnly
+                Effect: Allow
+                Action: [codepipeline:StartPipelineExecution, codepipeline:GetPipelineExecution, codepipeline:GetPipelineState]
+                Resource: !Sub "arn:aws:codepipeline:${AWS::Region}:${AWS::AccountId}:${StagingDestroyPipelineName}"
+              - Sid: ReadTeardownReports
+                Effect: Allow
+                Action: [s3:GetObject, s3:GetObjectVersion]
+                Resource:
+                  - !Sub "arn:aws:s3:::${RegistryBucketName}/teardown/staging/*"
+                  - !Sub "arn:aws:s3:::${RegistryBucketName}/state/*"
+                  - !Sub "arn:aws:s3:::${RegistryBucketName}/manifests/staging/*"
+              - Sid: VerifyTeardownSignatures
+                Effect: Allow
+                Action: kms:VerifyMac
+                Resource: !Ref TeardownSigningKeyArn
+      Tags:
+        - {Key: Project, Value: !Ref Project}
+        - {Key: Component, Value: control-plane}
+
+Outputs:
+  PipelineServiceRoleArn:
+    Value: !GetAtt PipelineServiceRole.Arn
+  StaticCheckRoleArn:
+    Value: !GetAtt StaticCheckRole.Arn
+  DeployRoleArn:
+    Value: !GetAtt DeployRole.Arn
+  ValidateRoleArn:
+    Value: !GetAtt ValidateRole.Arn
+  TeardownTriggerRoleArn:
+    Value: !GetAtt TeardownTriggerRole.Arn

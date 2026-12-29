@@ -1,0 +1,14 @@
+# Production here is a DEMONSTRATION environment. SCRATCH_2 storage is not durable.
+# It must never hold irreplaceable business data. See README "Durable storage".
+environment: production
+vpc_cidr: 10.30.0.0/16
+public_subnet_cidr: 10.30.0.0/24
+private_subnet_cidr: 10.30.16.0/20
+enable_nat_gateway: true
+gpu_min_count: 0
+scaledown_idletime_minutes: 15
+budget:
+  planned_runtime_hours: 24
+  max_estimated_usd: 40
+  monthly_budget_usd: 400
+  alert_email: ""

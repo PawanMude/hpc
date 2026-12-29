@@ -1,0 +1,108 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  aws-hpc-parallelcluster - per-environment monitoring: an AWS Budgets cost alert scoped to
+  this DeploymentId and a CloudWatch alarm on FSx free capacity. ParallelCluster itself ships
+  head-node and Slurm logs to CloudWatch Logs (see cluster-config.yaml Monitoring section).
+
+Parameters:
+  Project:
+    Type: String
+    Default: aws-hpc-parallelcluster
+  Environment:
+    Type: String
+    AllowedValues: [staging, production]
+  DeploymentId:
+    Type: String
+    AllowedPattern: "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+  CreationDate:
+    Type: String
+  NamePrefix:
+    Type: String
+    AllowedPattern: "^hpc-(stg|prd)-[0-9a-f]{8}$"
+  FileSystemId:
+    Type: String
+    AllowedPattern: "^fs-[0-9a-f]{8,21}$"
+  MonthlyBudgetUsd:
+    Type: Number
+    MinValue: 1
+  AlertEmail:
+    Type: String
+    Default: ""
+
+Conditions:
+  HasEmail: !Not [!Equals [!Ref AlertEmail, ""]]
+
+Resources:
+  # The budget filters on the DeploymentId cost-allocation tag. Activate "DeploymentId"
+  # as a user-defined cost allocation tag in the Billing console for this to match.
+  DeploymentBudget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: !Sub "${NamePrefix}-monthly"
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: !Ref MonthlyBudgetUsd
+          Unit: USD
+        CostFilters:
+          TagKeyValue:
+            - !Sub "user:DeploymentId$${DeploymentId}"
+      NotificationsWithSubscribers: !If
+        - HasEmail
+        - - Notification:
+              NotificationType: ACTUAL
+              ComparisonOperator: GREATER_THAN
+              Threshold: 80
+              ThresholdType: PERCENTAGE
+            Subscribers:
+              - SubscriptionType: EMAIL
+                Address: !Ref AlertEmail
+          - Notification:
+              NotificationType: FORECASTED
+              ComparisonOperator: GREATER_THAN
+              Threshold: 100
+              ThresholdType: PERCENTAGE
+            Subscribers:
+              - SubscriptionType: EMAIL
+                Address: !Ref AlertEmail
+        - !Ref AWS::NoValue
+      ResourceTags:
+        - {Key: Project, Value: !Ref Project}
+        - {Key: DeploymentId, Value: !Ref DeploymentId}
+        - {Key: ManagedBy, Value: claude-code-automation}
+        - {Key: CreatedByScript, Value: "true"}
+        - {Key: Environment, Value: !Ref Environment}
+        - {Key: CreationDate, Value: !Ref CreationDate}
+
+  FsxFreeCapacityAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${NamePrefix}-fsx-free-capacity-low"
+      AlarmDescription: FSx for Lustre free capacity below 10 percent of 1,200 GiB
+      Namespace: AWS/FSx
+      MetricName: FreeDataStorageCapacity
+      Dimensions:
+        - Name: FileSystemId
+          Value: !Ref FileSystemId
+      Statistic: Minimum
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 128849018880   # 120 GiB in bytes
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: notBreaching
+      Tags:
+        - {Key: Project, Value: !Ref Project}
+        - {Key: DeploymentId, Value: !Ref DeploymentId}
+        - {Key: ManagedBy, Value: claude-code-automation}
+        - {Key: CreatedByScript, Value: "true"}
+        - {Key: Environment, Value: !Ref Environment}
+        - {Key: CreationDate, Value: !Ref CreationDate}
+
+Outputs:
+  DeploymentId:
+    Value: !Ref DeploymentId
+  BudgetName:
+    Value: !Sub "${NamePrefix}-monthly"
+  FsxFreeCapacityAlarmName:
+    Value: !Ref FsxFreeCapacityAlarm

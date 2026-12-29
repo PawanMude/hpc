@@ -1,0 +1,208 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  aws-hpc-parallelcluster - independent Amazon FSx for Lustre file system (SCRATCH_2) and
+  its least-privilege security group. This lifecycle is deliberately separate from
+  ParallelCluster: deleting the cluster never deletes this file system.
+
+Parameters:
+  Project:
+    Type: String
+    Default: aws-hpc-parallelcluster
+  Environment:
+    Type: String
+    AllowedValues: [staging, production]
+  DeploymentId:
+    Type: String
+    AllowedPattern: "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+  CreationDate:
+    Type: String
+    AllowedPattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+  NamePrefix:
+    Type: String
+    AllowedPattern: "^hpc-(stg|prd)-[0-9a-f]{8}$"
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: Private subnet in the same AZ as the GPU compute nodes.
+  LustreClientSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+  DeploymentType:
+    Type: String
+    AllowedValues: [SCRATCH_2]
+    Default: SCRATCH_2
+  StorageCapacity:
+    Type: Number
+    Default: 1200
+    # SCRATCH_2 SSD: 1200, 2400, then increments of 2400 GiB (FSx CreateFileSystem API reference).
+    AllowedValues: [1200, 2400, 4800, 7200, 9600]
+
+Resources:
+  FsxSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: !Sub "${NamePrefix}-fsx-lustre"
+      GroupDescription: FSx for Lustre file servers - Lustre ports only
+      VpcId: !Ref VpcId
+      # Replaces the default allow-all egress. Explicit egress rules are added below.
+      SecurityGroupEgress:
+        - IpProtocol: icmp
+          FromPort: -1
+          ToPort: -1
+          CidrIp: 127.0.0.1/32
+          Description: Placeholder that removes the default allow-all egress rule
+      Tags:
+        - {Key: Name, Value: !Sub "${NamePrefix}-fsx-lustre"}
+        - {Key: Project, Value: !Ref Project}
+        - {Key: DeploymentId, Value: !Ref DeploymentId}
+        - {Key: ManagedBy, Value: claude-code-automation}
+        - {Key: CreatedByScript, Value: "true"}
+        - {Key: Environment, Value: !Ref Environment}
+        - {Key: CreationDate, Value: !Ref CreationDate}
+
+  # --- FSx security group: inbound (FSx Lustre guide: TCP 988 and 1018-1023) ---
+  FsxIngressSelf988:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref FsxSecurityGroup
+      IpProtocol: tcp
+      FromPort: 988
+      ToPort: 988
+      SourceSecurityGroupId: !Ref FsxSecurityGroup
+      Description: Lustre traffic between FSx file servers
+  FsxIngressSelf1018:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref FsxSecurityGroup
+      IpProtocol: tcp
+      FromPort: 1018
+      ToPort: 1023
+      SourceSecurityGroupId: !Ref FsxSecurityGroup
+      Description: Lustre traffic between FSx file servers
+  FsxIngressClients988:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref FsxSecurityGroup
+      IpProtocol: tcp
+      FromPort: 988
+      ToPort: 988
+      SourceSecurityGroupId: !Ref LustreClientSecurityGroupId
+      Description: Lustre traffic from cluster nodes
+  FsxIngressClients1018:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref FsxSecurityGroup
+      IpProtocol: tcp
+      FromPort: 1018
+      ToPort: 1023
+      SourceSecurityGroupId: !Ref LustreClientSecurityGroupId
+      Description: Lustre traffic from cluster nodes
+
+  # --- FSx security group: outbound ---
+  FsxEgressSelf988:
+    Type: AWS::EC2::SecurityGroupEgress
+    Properties:
+      GroupId: !Ref FsxSecurityGroup
+      IpProtocol: tcp
+      FromPort: 988
+      ToPort: 988
+      DestinationSecurityGroupId: !Ref FsxSecurityGroup
+      Description: Lustre traffic between FSx file servers
+  FsxEgressSelf1018:
+    Type: AWS::EC2::SecurityGroupEgress
+    Properties:
+      GroupId: !Ref FsxSecurityGroup
+      IpProtocol: tcp
+      FromPort: 1018
+      ToPort: 1023
+      DestinationSecurityGroupId: !Ref FsxSecurityGroup
+      Description: Lustre traffic between FSx file servers
+  FsxEgressClients988:
+    Type: AWS::EC2::SecurityGroupEgress
+    Properties:
+      GroupId: !Ref FsxSecurityGroup
+      IpProtocol: tcp
+      FromPort: 988
+      ToPort: 988
+      DestinationSecurityGroupId: !Ref LustreClientSecurityGroupId
+      Description: Lustre traffic to cluster nodes
+  FsxEgressClients1018:
+    Type: AWS::EC2::SecurityGroupEgress
+    Properties:
+      GroupId: !Ref FsxSecurityGroup
+      IpProtocol: tcp
+      FromPort: 1018
+      ToPort: 1023
+      DestinationSecurityGroupId: !Ref LustreClientSecurityGroupId
+      Description: Lustre traffic to cluster nodes
+
+  # --- Lustre client security group: inbound from the file servers ---
+  # These rules live on the client SG (network stack) but are owned by this stack,
+  # so they disappear together with the file system.
+  ClientIngressFromFsx988:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref LustreClientSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 988
+      ToPort: 988
+      SourceSecurityGroupId: !Ref FsxSecurityGroup
+      Description: Lustre traffic from FSx file servers
+  ClientIngressFromFsx1018:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref LustreClientSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 1018
+      ToPort: 1023
+      SourceSecurityGroupId: !Ref FsxSecurityGroup
+      Description: Lustre traffic from FSx file servers
+
+  FileSystem:
+    Type: AWS::FSx::FileSystem
+    # Retain: deleting this stack (by mistake or by ParallelCluster) never deletes data.
+    # hpc-terminate deletes the exact file-system ID only after ownership verification
+    # and approval, then deletes this stack to remove the security group.
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      FileSystemType: LUSTRE
+      StorageType: SSD
+      StorageCapacity: !Ref StorageCapacity
+      SubnetIds:
+        - !Ref SubnetId
+      SecurityGroupIds:
+        - !Ref FsxSecurityGroup
+      # SCRATCH_2: encrypted at rest with the AWS-managed FSx KMS key (KmsKeyId is only
+      # accepted for PERSISTENT types). Data in transit is encrypted automatically when
+      # clients are EC2 instances that support encryption in transit (g4dn and t3 are Nitro).
+      LustreConfiguration:
+        DeploymentType: !Ref DeploymentType
+      Tags:
+        - {Key: Name, Value: !Sub "${NamePrefix}-fsx"}
+        - {Key: Project, Value: !Ref Project}
+        - {Key: DeploymentId, Value: !Ref DeploymentId}
+        - {Key: ManagedBy, Value: claude-code-automation}
+        - {Key: CreatedByScript, Value: "true"}
+        - {Key: Environment, Value: !Ref Environment}
+        - {Key: CreationDate, Value: !Ref CreationDate}
+
+Outputs:
+  DeploymentId:
+    Value: !Ref DeploymentId
+  FileSystemId:
+    Value: !Ref FileSystem
+  FileSystemDnsName:
+    Value: !GetAtt FileSystem.DNSName
+  FileSystemMountName:
+    Value: !GetAtt FileSystem.LustreMountName
+  FsxSecurityGroupId:
+    Value: !Ref FsxSecurityGroup
+  SubnetId:
+    Value: !Ref SubnetId
+  VpcId:
+    Value: !Ref VpcId
+  StorageCapacity:
+    Value: !Ref StorageCapacity
+  DeploymentType:
+    Value: !Ref DeploymentType

@@ -1,0 +1,68 @@
+{
+  "_comment": "Offline fallback only. scripts/10-generate-cost-report.sh refreshes every rate from the AWS Price List API before a real deployment. These values were read from the public AWS Price List bulk offer files on 2026-12-29.",
+  "region": "us-east-1",
+  "retrieved_at": "2026-12-29T18:40:00Z",
+  "currency": "USD",
+  "sources": {
+    "AmazonEC2": {
+      "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonEC2/current/us-east-1/index.csv",
+      "publication_date": "2026-12-28T23:56:59Z"
+    },
+    "AmazonFSx": {
+      "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonFSx/current/us-east-1/index.json",
+      "publication_date": "2026-12-28T19:32:44Z"
+    },
+    "AmazonVPC": {
+      "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonVPC/current/us-east-1/index.json",
+      "publication_date": "2026-12-14T17:14:13Z"
+    },
+    "AWSCodePipeline": {
+      "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AWSCodePipeline/current/us-east-1/index.json",
+      "publication_date": "2026-09-11T12:45:34Z"
+    },
+    "CodeBuild": {
+      "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/CodeBuild/current/us-east-1/index.json",
+      "publication_date": "2026-12-09T10:25:12Z"
+    },
+    "AmazonCloudWatch": {
+      "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonCloudWatch/current/us-east-1/index.json",
+      "publication_date": "2026-12-17T17:17:58Z"
+    },
+    "AmazonS3": {
+      "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonS3/current/us-east-1/index.json",
+      "publication_date": "2026-12-14T23:07:27Z"
+    },
+    "awskms": {
+      "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/awskms/current/us-east-1/index.json",
+      "publication_date": "2026-12-10T17:55:52Z"
+    }
+  },
+  "rates": {
+    "ec2_ondemand_linux_per_hour": {
+      "t3.small": 0.0208,
+      "t3.medium": 0.0416,
+      "g4dn.xlarge": 0.526,
+      "g4dn.2xlarge": 0.752,
+      "g6.xlarge": 0.8048,
+      "g5.xlarge": 1.006,
+      "t8i.medium": 0.04992,
+      "c7i-flex.large": 0.08479,
+      "c6i.large": 0.085
+    },
+    "ebs_gp3_per_gb_month": 0.08,
+    "fsx_lustre_scratch_ssd_per_gb_month": 0.14,
+    "fsx_lustre_persistent2_125_per_gb_month": 0.145,
+    "nat_gateway_per_hour": 0.045,
+    "nat_gateway_per_gb_processed": 0.045,
+    "public_ipv4_per_hour": 0.005,
+    "codepipeline_v2_per_action_minute": 0.002,
+    "codepipeline_v2_free_action_minutes_per_month": 100,
+    "codebuild_general1_small_per_minute": 0.005,
+    "cloudwatch_logs_ingest_per_gb": 0.5,
+    "cloudwatch_logs_storage_per_gb_month": 0.03,
+    "cloudwatch_alarm_per_month": 0.1,
+    "s3_standard_per_gb_month": 0.023,
+    "s3_put_per_1000": 0.005,
+    "kms_customer_managed_key_per_month": 1.0
+  }
+}

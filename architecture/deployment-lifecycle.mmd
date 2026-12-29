@@ -1,0 +1,15 @@
+flowchart TD
+    A["1 Source"] --> B["2-4 Static validation, security checks, infrastructure tests"]
+    B --> C{"Budget gate: estimate within limit?"}
+    C -- "no, and not approved" --> X["Stop: nothing created"]
+    C -- "yes" --> D["5 Staging: network, FSx, monitoring, ParallelCluster"]
+    D --> E["6-9 Validate cluster, Slurm job, FSx, GPU"]
+    E --> F["10-12 Evidence, signed manifest, cost report, teardown readiness"]
+    F --> G{"13 Approve staging termination"}
+    G --> H["14 hpc-terminate staging destroy: dry run, own approval, typed confirmation"]
+    H --> I{"15 Staging fully terminated and same commit?"}
+    I -- "no" --> Y["Stop: production blocked"]
+    I -- "yes" --> J{"16 Manual production approval"}
+    J --> K["17 Production deployment from the same source revision"]
+    K --> L["18-19 Production validation and final evidence"]
+    L --> M["Production keeps running until a separate production destroy approval"]

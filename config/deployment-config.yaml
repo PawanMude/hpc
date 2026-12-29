@@ -1,0 +1,41 @@
+# Global settings shared by staging and production.
+# Environment-specific values live in staging-config.yaml / production-config.yaml.
+project: aws-hpc-parallelcluster
+managed_by: claude-code-automation
+region: us-east-1            # Never changed silently. Scripts refuse any other value.
+parallelcluster_version: "3.16.4"
+os: alinux2023
+
+head_node:
+  # t8i.medium supports automatic EC2 encryption in transit (t3 does not), so FSx for
+  # Lustre traffic from the head node is encrypted too. Fallbacks are checked in order
+  # by 01-prerequisites.sh if t8i.medium is not offered in the chosen AZ.
+  instance_type: t8i.medium
+  fallback_instance_types: [c7i-flex.large, c6i.large]
+
+gpu:
+  preferred_instance_type: g4dn.xlarge
+  # Evaluated in order only if the preferred type is not offered in any us-east-1 AZ.
+  # Each has one full NVIDIA GPU. Prices from the 2026-12-29 Price List snapshot.
+  fallback_instance_types: [g4dn.2xlarge, g6.xlarge, g5.xlarge]
+  max_count: 1
+
+fsx:
+  deployment_type: SCRATCH_2
+  storage_capacity_gib: 1200     # SCRATCH_2 allows 1200, 2400, then 2400-GiB increments
+  mount_dir: /fsx
+
+# Control plane (created once, never touched by environment termination)
+control_plane:
+  stack_name: aws-hpc-control-plane
+  pipeline_name: aws-hpc-deploy-pipeline
+  github_repository: PawanMude/hpc
+  github_branch: main
+
+cost:
+  # Rates are refreshed from the AWS Price List API at run time.
+  # This snapshot is only used offline (CI, unit tests).
+  price_snapshot: pricing/us-east-1-price-snapshot.json
+  assumed_nat_gb_per_day: 2
+  assumed_log_gb_per_day: 0.2
+  root_volume_gib: 40          # ParallelCluster AMI default; actual size recorded in the inventory

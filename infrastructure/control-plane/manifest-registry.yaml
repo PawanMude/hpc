@@ -1,0 +1,261 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  aws-hpc-parallelcluster CONTROL PLANE - protected, encrypted, versioned deployment-manifest
+  registry plus a KMS HMAC key used to sign manifests. Created once by an administrator.
+  Never part of an environment deployment and never deletable by hpc-terminate.
+
+Parameters:
+  Project:
+    Type: String
+    Default: aws-hpc-parallelcluster
+  AdminRoleArn:
+    Type: String
+    Description: IAM role ARN of the human administrator allowed to manage the keys and bucket.
+    AllowedPattern: "^arn:aws:iam::\\d{12}:role/.+$"
+
+Resources:
+  RegistryKey:
+    Type: AWS::KMS::Key
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: Encrypts the aws-hpc-parallelcluster manifest registry bucket
+      EnableKeyRotation: true
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AccountRootManagement
+            Effect: Allow
+            Principal: {AWS: !Sub "arn:aws:iam::${AWS::AccountId}:root"}
+            Action: "kms:*"
+            Resource: "*"
+      Tags:
+        - {Key: Project, Value: !Ref Project}
+        - {Key: Component, Value: control-plane}
+        - {Key: Protected, Value: "true"}
+
+  RegistryKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: alias/aws-hpc-parallelcluster-registry
+      TargetKeyId: !Ref RegistryKey
+
+  # HMAC key: the deploy role may GenerateMac, termination roles may only VerifyMac.
+  # A termination pipeline can therefore detect a tampered manifest but cannot forge one.
+  ManifestSigningKey:
+    Type: AWS::KMS::Key
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: HMAC key that signs aws-hpc-parallelcluster deployment manifests
+      KeySpec: HMAC_256
+      KeyUsage: GENERATE_VERIFY_MAC
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AccountRootManagement
+            Effect: Allow
+            Principal: {AWS: !Sub "arn:aws:iam::${AWS::AccountId}:root"}
+            Action: "kms:*"
+            Resource: "*"
+      Tags:
+        - {Key: Project, Value: !Ref Project}
+        - {Key: Component, Value: control-plane}
+        - {Key: Protected, Value: "true"}
+
+  ManifestSigningKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: alias/aws-hpc-parallelcluster-manifest-signing
+      TargetKeyId: !Ref ManifestSigningKey
+
+  # Separate HMAC key for teardown reports: termination roles may GenerateMac with this key
+  # only, so they can sign teardown results but can never forge a deployment manifest.
+  TeardownSigningKey:
+    Type: AWS::KMS::Key
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: HMAC key that signs aws-hpc-parallelcluster teardown reports
+      KeySpec: HMAC_256
+      KeyUsage: GENERATE_VERIFY_MAC
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AccountRootManagement
+            Effect: Allow
+            Principal: {AWS: !Sub "arn:aws:iam::${AWS::AccountId}:root"}
+            Action: "kms:*"
+            Resource: "*"
+      Tags:
+        - {Key: Project, Value: !Ref Project}
+        - {Key: Component, Value: control-plane}
+        - {Key: Protected, Value: "true"}
+
+  TeardownSigningKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: alias/aws-hpc-parallelcluster-teardown-signing
+      TargetKeyId: !Ref TeardownSigningKey
+
+  RegistryBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub "aws-hpc-pc-registry-${AWS::AccountId}-${AWS::Region}"
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: !GetAtt RegistryKey.Arn
+            BucketKeyEnabled: true
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-old-artifact-versions
+            Status: Enabled
+            Prefix: artifacts/
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 30
+      Tags:
+        - {Key: Project, Value: !Ref Project}
+        - {Key: Component, Value: control-plane}
+        - {Key: Protected, Value: "true"}
+
+  RegistryBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref RegistryBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !GetAtt RegistryBucket.Arn
+              - !Sub "${RegistryBucket.Arn}/*"
+            Condition:
+              Bool: {"aws:SecureTransport": "false"}
+          - Sid: DenyDeletingManifestsEvidenceAndReports
+            Effect: Deny
+            Principal: "*"
+            Action:
+              - s3:DeleteObject
+              - s3:DeleteObjectVersion
+              - s3:PutLifecycleConfiguration
+            Resource:
+              - !Sub "${RegistryBucket.Arn}/manifests/*"
+              - !Sub "${RegistryBucket.Arn}/evidence/*"
+              - !Sub "${RegistryBucket.Arn}/reports/*"
+              - !Sub "${RegistryBucket.Arn}/teardown/*"
+            Condition:
+              ArnNotEquals: {"aws:PrincipalArn": !Ref AdminRoleArn}
+          - Sid: DenyBucketDeletionAndPolicyChanges
+            Effect: Deny
+            Principal: "*"
+            Action:
+              - s3:DeleteBucket
+              - s3:DeleteBucketPolicy
+              - s3:PutBucketPolicy
+              - s3:PutBucketVersioning
+            Resource: !GetAtt RegistryBucket.Arn
+            Condition:
+              ArnNotEquals: {"aws:PrincipalArn": !Ref AdminRoleArn}
+
+  # CodePipeline artifact store (control plane, shared by creation and termination pipelines).
+  ArtifactBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub "aws-hpc-pc-artifacts-${AWS::AccountId}-${AWS::Region}"
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: !GetAtt RegistryKey.Arn
+            BucketKeyEnabled: true
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-pipeline-artifacts
+            Status: Enabled
+            ExpirationInDays: 90
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 30
+      Tags:
+        - {Key: Project, Value: !Ref Project}
+        - {Key: Component, Value: control-plane}
+        - {Key: Protected, Value: "true"}
+
+  ArtifactBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ArtifactBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !GetAtt ArtifactBucket.Arn
+              - !Sub "${ArtifactBucket.Arn}/*"
+            Condition:
+              Bool: {"aws:SecureTransport": "false"}
+
+  # Created in PENDING state. An administrator completes the GitHub handshake once in the
+  # console (Developer Tools > Settings > Connections) and grants access to both repositories.
+  GitHubConnection:
+    Type: AWS::CodeConnections::Connection
+    Properties:
+      ConnectionName: aws-hpc-github
+      ProviderType: GitHub
+      Tags:
+        - {Key: Project, Value: !Ref Project}
+        - {Key: Component, Value: control-plane}
+
+Outputs:
+  ArtifactBucketName:
+    Value: !Ref ArtifactBucket
+    Export: {Name: aws-hpc-pc-artifact-bucket}
+  GitHubConnectionArn:
+    Value: !GetAtt GitHubConnection.ConnectionArn
+    Export: {Name: aws-hpc-pc-github-connection-arn}
+  RegistryBucketName:
+    Value: !Ref RegistryBucket
+    Export: {Name: aws-hpc-pc-registry-bucket}
+  RegistryBucketArn:
+    Value: !GetAtt RegistryBucket.Arn
+    Export: {Name: aws-hpc-pc-registry-bucket-arn}
+  RegistryKeyArn:
+    Value: !GetAtt RegistryKey.Arn
+    Export: {Name: aws-hpc-pc-registry-key-arn}
+  ManifestSigningKeyArn:
+    Value: !GetAtt ManifestSigningKey.Arn
+    Export: {Name: aws-hpc-pc-manifest-signing-key-arn}
+  TeardownSigningKeyArn:
+    Value: !GetAtt TeardownSigningKey.Arn
+    Export: {Name: aws-hpc-pc-teardown-signing-key-arn}

@@ -1,0 +1,22 @@
+flowchart TB
+    DEV["Developer push or pull request"] --> GHA["GitHub Actions CI<br/>lint, tests, scans<br/>no AWS access"]
+    DEV --> GH[("GitHub: PawanMude/hpc")]
+    OP["Operator starts pipeline manually"] --> CP
+    GH -- "CodeConnections" --> CP
+    subgraph CTRL["Control plane (never deleted by environment termination)"]
+        CP["aws-hpc-deploy-pipeline<br/>CodePipeline V2, 19 stages"]
+        CB1["CodeBuild static<br/>no infra permissions"]
+        CB2["CodeBuild infra<br/>create only, cannot delete FSx"]
+        CB3["CodeBuild validate<br/>SSM on project instances only"]
+        CB4["CodeBuild teardown trigger<br/>start staging destroy only"]
+        REG[("Manifest registry<br/>S3 + KMS HMAC signatures")]
+    end
+    CP --> CB1
+    CP --> CB2
+    CP --> CB3
+    CP --> CB4
+    CB2 --> ENV["Staging or production environment"]
+    CB2 --> REG
+    CB3 --> REG
+    CB4 -- "start + watch" --> TP["aws-hpc-staging-destroy-pipeline<br/>(hpc-terminate repository)"]
+    TP --> REG

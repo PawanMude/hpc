@@ -1,0 +1,25 @@
+flowchart LR
+    subgraph AWS["AWS account - us-east-1"]
+        subgraph VPC["Dedicated VPC per environment (10.20.0.0/16 staging, 10.30.0.0/16 production)"]
+            subgraph PUB["Public subnet (GPU-capable AZ)"]
+                HEAD["Head node t8i.medium<br/>Slurm controller<br/>SSM, no SSH key"]
+                NAT["NAT Gateway + EIP"]
+            end
+            subgraph PRIV["Private subnet (same AZ)"]
+                GPU["GPU compute node g4dn.xlarge<br/>1x NVIDIA T4, Slurm queue gpu<br/>MinCount 0, MaxCount 1"]
+                FSX[("FSx for Lustre SCRATCH_2<br/>1,200 GiB, mounted at /fsx<br/>own CloudFormation stack")]
+            end
+            S3EP["S3 gateway endpoint"]
+        end
+        IGW["Internet Gateway"]
+        CW["CloudWatch Logs, alarm, AWS Budgets"]
+        REG[("Manifest registry S3<br/>KMS-encrypted, versioned")]
+    end
+    HEAD -- "TCP 988, 1018-1023" --> FSX
+    GPU -- "TCP 988, 1018-1023" --> FSX
+    HEAD -- "Slurm" --> GPU
+    GPU --> NAT --> IGW
+    HEAD --> IGW
+    HEAD --> S3EP --> REG
+    GPU --> S3EP
+    HEAD --> CW

@@ -1,0 +1,279 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  aws-hpc-parallelcluster - dedicated per-environment network: VPC, one public and one
+  private subnet in a single GPU-capable AZ, Internet Gateway, optional NAT Gateway,
+  route tables, free S3 gateway endpoint and the Lustre client security group.
+
+Parameters:
+  Project:
+    Type: String
+    Default: aws-hpc-parallelcluster
+  Environment:
+    Type: String
+    AllowedValues: [staging, production]
+  DeploymentId:
+    Type: String
+    AllowedPattern: "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    Description: UUIDv4 generated for this environment deployment.
+  CreationDate:
+    Type: String
+    AllowedPattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+  NamePrefix:
+    Type: String
+    AllowedPattern: "^hpc-(stg|prd)-[0-9a-f]{8}$"
+  AvailabilityZone:
+    Type: AWS::EC2::AvailabilityZone::Name
+    Description: AZ where the GPU instance type is offered (chosen by 01-prerequisites.sh).
+  VpcCidr:
+    Type: String
+    AllowedPattern: "^10\\.\\d{1,3}\\.0\\.0/16$"
+  PublicSubnetCidr:
+    Type: String
+  PrivateSubnetCidr:
+    Type: String
+  EnableNatGateway:
+    Type: String
+    AllowedValues: ["true", "false"]
+    Default: "true"
+
+Conditions:
+  CreateNat: !Equals [!Ref EnableNatGateway, "true"]
+
+Resources:
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      EnableDnsSupport: true
+      EnableDnsHostnames: true   # required by FSx for Lustre and ParallelCluster
+      Tags:
+        - {Key: Name, Value: !Sub "${NamePrefix}-vpc"}
+        - {Key: Project, Value: !Ref Project}
+        - {Key: DeploymentId, Value: !Ref DeploymentId}
+        - {Key: ManagedBy, Value: claude-code-automation}
+        - {Key: CreatedByScript, Value: "true"}
+        - {Key: Environment, Value: !Ref Environment}
+        - {Key: CreationDate, Value: !Ref CreationDate}
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - {Key: Name, Value: !Sub "${NamePrefix}-igw"}
+        - {Key: Project, Value: !Ref Project}
+        - {Key: DeploymentId, Value: !Ref DeploymentId}
+        - {Key: ManagedBy, Value: claude-code-automation}
+        - {Key: CreatedByScript, Value: "true"}
+        - {Key: Environment, Value: !Ref Environment}
+        - {Key: CreationDate, Value: !Ref CreationDate}
+
+  InternetGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Ref AvailabilityZone
+      CidrBlock: !Ref PublicSubnetCidr
+      MapPublicIpOnLaunch: true   # head node needs outbound access for SSM and package repos
+      Tags:
+        - {Key: Name, Value: !Sub "${NamePrefix}-public"}
+        - {Key: Project, Value: !Ref Project}
+        - {Key: DeploymentId, Value: !Ref DeploymentId}
+        - {Key: ManagedBy, Value: claude-code-automation}
+        - {Key: CreatedByScript, Value: "true"}
+        - {Key: Environment, Value: !Ref Environment}
+        - {Key: CreationDate, Value: !Ref CreationDate}
+
+  PrivateSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Ref AvailabilityZone
+      CidrBlock: !Ref PrivateSubnetCidr
+      MapPublicIpOnLaunch: false
+      Tags:
+        - {Key: Name, Value: !Sub "${NamePrefix}-private"}
+        - {Key: Project, Value: !Ref Project}
+        - {Key: DeploymentId, Value: !Ref DeploymentId}
+        - {Key: ManagedBy, Value: claude-code-automation}
+        - {Key: CreatedByScript, Value: "true"}
+        - {Key: Environment, Value: !Ref Environment}
+        - {Key: CreationDate, Value: !Ref CreationDate}
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - {Key: Name, Value: !Sub "${NamePrefix}-public-rt"}
+        - {Key: Project, Value: !Ref Project}
+        - {Key: DeploymentId, Value: !Ref DeploymentId}
+        - {Key: ManagedBy, Value: claude-code-automation}
+        - {Key: CreatedByScript, Value: "true"}
+        - {Key: Environment, Value: !Ref Environment}
+        - {Key: CreationDate, Value: !Ref CreationDate}
+
+  PublicDefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnetRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet
+      RouteTableId: !Ref PublicRouteTable
+
+  NatEip:
+    Type: AWS::EC2::EIP
+    Condition: CreateNat
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      Domain: vpc
+      Tags:
+        - {Key: Name, Value: !Sub "${NamePrefix}-nat-eip"}
+        - {Key: Project, Value: !Ref Project}
+        - {Key: DeploymentId, Value: !Ref DeploymentId}
+        - {Key: ManagedBy, Value: claude-code-automation}
+        - {Key: CreatedByScript, Value: "true"}
+        - {Key: Environment, Value: !Ref Environment}
+        - {Key: CreationDate, Value: !Ref CreationDate}
+
+  NatGateway:
+    Type: AWS::EC2::NatGateway
+    Condition: CreateNat
+    Properties:
+      AllocationId: !GetAtt NatEip.AllocationId
+      SubnetId: !Ref PublicSubnet
+      Tags:
+        - {Key: Name, Value: !Sub "${NamePrefix}-nat"}
+        - {Key: Project, Value: !Ref Project}
+        - {Key: DeploymentId, Value: !Ref DeploymentId}
+        - {Key: ManagedBy, Value: claude-code-automation}
+        - {Key: CreatedByScript, Value: "true"}
+        - {Key: Environment, Value: !Ref Environment}
+        - {Key: CreationDate, Value: !Ref CreationDate}
+
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - {Key: Name, Value: !Sub "${NamePrefix}-private-rt"}
+        - {Key: Project, Value: !Ref Project}
+        - {Key: DeploymentId, Value: !Ref DeploymentId}
+        - {Key: ManagedBy, Value: claude-code-automation}
+        - {Key: CreatedByScript, Value: "true"}
+        - {Key: Environment, Value: !Ref Environment}
+        - {Key: CreationDate, Value: !Ref CreationDate}
+
+  PrivateDefaultRoute:
+    Type: AWS::EC2::Route
+    Condition: CreateNat
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref NatGateway
+
+  PrivateSubnetRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnet
+      RouteTableId: !Ref PrivateRouteTable
+
+  # Gateway endpoints are free and keep S3 traffic (workload artifacts, evidence)
+  # off the NAT Gateway, which bills per GB processed.
+  S3GatewayEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.s3"
+      VpcEndpointType: Gateway
+      RouteTableIds:
+        - !Ref PublicRouteTable
+        - !Ref PrivateRouteTable
+      Tags:
+        - {Key: Name, Value: !Sub "${NamePrefix}-s3-endpoint"}
+        - {Key: Project, Value: !Ref Project}
+        - {Key: DeploymentId, Value: !Ref DeploymentId}
+        - {Key: ManagedBy, Value: claude-code-automation}
+        - {Key: CreatedByScript, Value: "true"}
+        - {Key: Environment, Value: !Ref Environment}
+        - {Key: CreationDate, Value: !Ref CreationDate}
+
+  # Attached to the head node and the GPU queue as an AdditionalSecurityGroup.
+  # Lustre rules to/from the FSx security group are added by the FSx stack.
+  LustreClientSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: !Sub "${NamePrefix}-lustre-client"
+      GroupDescription: Lustre clients (ParallelCluster head and compute nodes)
+      VpcId: !Ref Vpc
+      SecurityGroupEgress:
+        - IpProtocol: "-1"
+          CidrIp: 0.0.0.0/0
+          Description: Cluster nodes need outbound access to AWS APIs and package repositories
+      Tags:
+        - {Key: Name, Value: !Sub "${NamePrefix}-lustre-client"}
+        - {Key: Project, Value: !Ref Project}
+        - {Key: DeploymentId, Value: !Ref DeploymentId}
+        - {Key: ManagedBy, Value: claude-code-automation}
+        - {Key: CreatedByScript, Value: "true"}
+        - {Key: Environment, Value: !Ref Environment}
+        - {Key: CreationDate, Value: !Ref CreationDate}
+
+  LustreClientSelfIngress988:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref LustreClientSecurityGroup
+      IpProtocol: tcp
+      FromPort: 988
+      ToPort: 988
+      SourceSecurityGroupId: !Ref LustreClientSecurityGroup
+      Description: Lustre traffic between Lustre clients
+
+  LustreClientSelfIngress1018:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref LustreClientSecurityGroup
+      IpProtocol: tcp
+      FromPort: 1018
+      ToPort: 1023
+      SourceSecurityGroupId: !Ref LustreClientSecurityGroup
+      Description: Lustre traffic between Lustre clients
+
+Outputs:
+  DeploymentId:
+    Value: !Ref DeploymentId
+  VpcId:
+    Value: !Ref Vpc
+  VpcCidr:
+    Value: !Ref VpcCidr
+  AvailabilityZone:
+    Value: !Ref AvailabilityZone
+  PublicSubnetId:
+    Value: !Ref PublicSubnet
+  PrivateSubnetId:
+    Value: !Ref PrivateSubnet
+  InternetGatewayId:
+    Value: !Ref InternetGateway
+  PublicRouteTableId:
+    Value: !Ref PublicRouteTable
+  PrivateRouteTableId:
+    Value: !Ref PrivateRouteTable
+  NatGatewayId:
+    Value: !If [CreateNat, !Ref NatGateway, "none"]
+  NatEipAllocationId:
+    Value: !If [CreateNat, !GetAtt NatEip.AllocationId, "none"]
+  S3GatewayEndpointId:
+    Value: !Ref S3GatewayEndpoint
+  LustreClientSecurityGroupId:
+    Value: !Ref LustreClientSecurityGroup

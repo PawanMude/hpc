@@ -1,0 +1,13 @@
+environment: staging
+vpc_cidr: 10.20.0.0/16
+public_subnet_cidr: 10.20.0.0/24
+private_subnet_cidr: 10.20.16.0/20
+enable_nat_gateway: true
+gpu_min_count: 0                # scale to zero when idle
+scaledown_idletime_minutes: 10
+budget:
+  # Pre-deployment gate: estimated cost of the planned runtime must stay below this.
+  planned_runtime_hours: 8
+  max_estimated_usd: 25
+  monthly_budget_usd: 150       # AWS Budgets alert for this DeploymentId
+  alert_email: ""               # optional; set to receive budget alerts
