@@ -89,6 +89,9 @@ Templates are linted with `cfn-lint` and validated with `aws cloudformation vali
   It is `false` for now to keep the proof of concept cheap: 9 stages, production readiness only
   records the commit, and production is the first real deployment. With `true` the pipeline has 19
   stages and production waits for a validated and fully terminated staging run.
+* Production deployment always sits right after a CodePipeline manual approval stage, and the deploy
+  step itself fails closed unless that approval succeeded in the same execution
+  (`codepipeline:ListActionExecutions`, scoped to this pipeline).
 * All build stages consume the same `SourceArtifact`, so production deploys the identical commit that
   passed the earlier stages; with staging on, production readiness also compares the commit SHA in
   the staging manifest.

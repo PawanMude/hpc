@@ -108,3 +108,16 @@ def test_same_source_artifact_for_every_stage():
             for action in stage["Actions"]:
                 if action["ActionTypeId"]["Category"] == "Build":
                     assert action["InputArtifacts"] == [{"Name": "SourceArtifact"}]
+
+
+def test_manual_approval_immediately_before_every_production_deploy():
+    for p in both_variants() + [committed()]:
+        stages = p["Stages"]
+        for i, stage in enumerate(stages):
+            for action in stage["Actions"]:
+                env_vars = str(action.get("Configuration", {}).get("EnvironmentVariables", ""))
+                if '"production"' in env_vars and '"deploy"' in env_vars:
+                    prev = stages[i - 1]
+                    assert prev["Name"] == "ProductionDeploymentApproval"
+                    assert [a["ActionTypeId"]["Category"] for a in prev["Actions"]] == ["Approval"]
+                    assert prev["Actions"][0]["ActionTypeId"]["Provider"] == "Manual"

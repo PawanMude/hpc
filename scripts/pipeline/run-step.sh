@@ -60,6 +60,10 @@ case "$STEP" in
   infrastructure-tests)  infrastructure_tests ;;
   deploy)
     validate_env "$ENVIRONMENT"
+    if [[ "$ENVIRONMENT" == "production" ]]; then
+      # Fail closed unless a person approved ProductionDeploymentApproval in this same pipeline run.
+      (cd "$REPO_ROOT" && PIPELINE_EXECUTION_ID="$EXEC_ID" "$PYTHON" -m hpcdeploy.pipeline verify-production-approval)
+    fi
     "$S/01-prerequisites.sh" "$ENVIRONMENT"
     "$S/10-generate-cost-report.sh" "$ENVIRONMENT" --gate      # pre-deployment budget gate
     "$S/02-create-network.sh" "$ENVIRONMENT"

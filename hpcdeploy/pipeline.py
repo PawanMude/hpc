@@ -1,6 +1,7 @@
-"""Pipeline-only steps: teardown readiness, the hand-off to hpc-terminate, production readiness.
+"""Pipeline-only steps: teardown readiness, the hand-off to hpc-terminate, production readiness and the
+check that production was approved by a person in this same pipeline run.
 
-    python -m hpcdeploy.pipeline <teardown-readiness|trigger-staging-destroy|production-readiness>
+    python -m hpcdeploy.pipeline <teardown-readiness|trigger-staging-destroy|production-readiness|verify-production-approval>
 """
 from __future__ import annotations
 
@@ -17,6 +18,9 @@ from .common import PROJECT, ValidationError, get_logger, sha256_hex, utc_now
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 log = get_logger("hpcdeploy.pipeline")
 STAGING_DESTROY_PIPELINE = "aws-hpc-staging-destroy-pipeline"
+DEPLOY_PIPELINE = "aws-hpc-deploy-pipeline"
+PRODUCTION_APPROVAL_STAGE = "ProductionDeploymentApproval"
+PRODUCTION_APPROVAL_ACTION = "ManualApproval"
 TRIGGER_POLL_SECONDS = 30
 TRIGGER_MAX_WAIT_SECONDS = 55 * 60   # keep CodeBuild billing small; retry the stage to keep waiting
 
@@ -153,12 +157,62 @@ def production_readiness(s3, kms, bucket: str, key_arn: str, commit_sha: str) ->
     return 0 if not problems else 6
 
 
+def verify_production_approval(cp, execution_id: str, pipeline_name: str = DEPLOY_PIPELINE) -> int:
+    """Fail closed unless a person approved ProductionDeploymentApproval in this very pipeline execution.
+
+    Guards against the production deploy CodeBuild action being started outside the pipeline, from another
+    execution, or after an approval that was rejected or never given.
+    """
+    out = ROOT / "reports" / "production-approval.json"
+    out.parent.mkdir(exist_ok=True)
+    problems = []
+    approval = None
+    if not execution_id or execution_id == "local":
+        problems.append("no pipeline execution id: production can only be deployed by aws-hpc-deploy-pipeline")
+    else:
+        details, token = [], None
+        while True:
+            kw = {"pipelineName": pipeline_name, "filter": {"pipelineExecutionId": execution_id}}
+            if token:
+                kw["nextToken"] = token
+            page = cp.list_action_executions(**kw)
+            details += page.get("actionExecutionDetails", [])
+            token = page.get("nextToken")
+            if not token:
+                break
+        matches = [d for d in details if d.get("stageName") == PRODUCTION_APPROVAL_STAGE
+                   and d.get("actionName") == PRODUCTION_APPROVAL_ACTION
+                   and d.get("pipelineExecutionId") == execution_id]
+        approved = [d for d in matches if d.get("status") == "Succeeded"]
+        if not matches:
+            problems.append(f"no {PRODUCTION_APPROVAL_STAGE} action found in execution {execution_id}")
+        elif not approved:
+            problems.append(f"{PRODUCTION_APPROVAL_STAGE} is {matches[-1].get('status')}, not approved")
+        else:
+            d = approved[-1]
+            approval = {"approved_by": d.get("updatedBy", "unknown"),
+                        "comment": ((d.get("output") or {}).get("executionResult") or {}).get("externalExecutionSummary", ""),
+                        "approved_at": str(d.get("lastUpdateTime", ""))}
+    record = {"pipeline": pipeline_name, "pipeline_execution_id": execution_id, "checked_at": utc_now(),
+              "approved": not problems, "approval": approval, "problems": problems}
+    out.write_text(json.dumps(record, indent=2, sort_keys=True), encoding="utf-8")
+    if problems:
+        for p in problems:
+            log.error("production deployment blocked: %s", p)
+        return 7
+    log.info("production approved by %s in execution %s", approval["approved_by"], execution_id)
+    return 0
+
+
 def main(argv=None) -> int:
     import os  # pylint: disable=import-outside-toplevel
     from . import aws  # pylint: disable=import-outside-toplevel
     ap = argparse.ArgumentParser()
-    ap.add_argument("step", choices=["teardown-readiness", "trigger-staging-destroy", "production-readiness"])
+    ap.add_argument("step", choices=["teardown-readiness", "trigger-staging-destroy", "production-readiness",
+                                     "verify-production-approval"])
     args = ap.parse_args(argv)
+    if args.step == "verify-production-approval":
+        return verify_production_approval(aws.client("codepipeline"), os.environ.get("PIPELINE_EXECUTION_ID", ""))
     bucket = os.environ["REGISTRY_BUCKET"]
     if args.step == "teardown-readiness":
         return teardown_readiness(aws.client("s3"), bucket)

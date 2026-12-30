@@ -227,10 +227,18 @@ To reduce proof-of-concept cost, `staging_enabled` is currently `false` and the 
 | 3 | SecurityChecks | secret scan, IAM/SG/encryption tests |
 | 4 | InfrastructureTests | unit, ownership, integration tests; `validate-template` |
 | 5 | ProductionReadiness | records the commit and that staging was skipped |
-| 6 | ProductionDeploymentApproval | manual approval |
-| 7 | ProductionDeployment | budget gate, 01-04, first signed manifest |
+| 6 | ProductionDeploymentApproval | manual approval by a person in CodePipeline |
+| 7 | ProductionDeployment | approval check, budget gate, 01-04, first signed manifest |
 | 8 | ProductionValidation | 05-08 |
 | 9 | FinalDeploymentEvidence | 09, 10 |
+
+**Production always waits for a person.** Stage 6 is a CodePipeline manual approval, and nothing
+production-related is created until someone approves it in the console. Stage 7 then checks, before it
+creates anything, that `ProductionDeploymentApproval` was approved in this same pipeline run
+(`hpcdeploy.pipeline verify-production-approval`). It stops if the approval was rejected, is still
+waiting, came from another run, or if the build was started outside the pipeline. The approver and
+comment are saved in `reports/production-approval.json`. The deploy role can read only this
+pipeline's action history for that check. The same approval stage and check apply with staging on.
 
 What this gives up: nothing is tried on a throwaway environment first, so any first-run problem
 (GPU quota, an instance type that is not offered in the chosen Availability Zone, a bootstrap

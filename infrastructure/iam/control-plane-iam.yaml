@@ -210,6 +210,10 @@ Resources:
                 Effect: Allow
                 Action: kms:GenerateMac
                 Resource: !Ref ManifestSigningKeyArn
+              - Sid: CheckProductionApproval
+                Effect: Allow
+                Action: codepipeline:ListActionExecutions
+                Resource: !Sub "arn:aws:codepipeline:${AWS::Region}:${AWS::AccountId}:aws-hpc-deploy-pipeline"
               - Sid: Identity
                 Effect: Allow
                 Action: [sts:GetCallerIdentity, pricing:GetProducts]
