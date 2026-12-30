@@ -144,9 +144,12 @@ def cmd_cost_report(args) -> int:
     for env in ("staging", "production"):
         (out / f"{env}-cost-estimate.md").write_text(cost.environment_report(ests[env], cfgs[env]), encoding="utf-8")
         write_json(out / f"{env}-cost-estimate.json", ests[env])
-    control = cost.control_plane_monthly(rates)
-    (out / "combined-cost-estimate.md").write_text(cost.combined_report(ests["staging"], ests["production"], control),
-                                                   encoding="utf-8")
+    with_staging = config_mod.staging_enabled()
+    control = cost.control_plane_monthly(rates, staging_enabled=with_staging)
+    other = cost.control_plane_monthly(rates, staging_enabled=not with_staging)
+    (out / "combined-cost-estimate.md").write_text(
+        cost.combined_report(ests["staging"], ests["production"], control, staging_enabled=with_staging,
+                             control_other_mode=other), encoding="utf-8")
     log.info("wrote cost reports to %s (source: %s)", out, rates["source"])
     return 0
 

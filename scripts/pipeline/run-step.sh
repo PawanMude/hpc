@@ -12,12 +12,26 @@ EXEC_ID="${PIPELINE_EXECUTION_ID:-local}"
 S="$REPO_ROOT/scripts"
 enforce_region
 
+# Steps on the static CodeBuild project have no access to the registry's state/ prefix.
+uses_state() {
+  case "$STEP" in
+    static-validation|security-checks|infrastructure-tests) return 1 ;;
+    production-readiness) [[ "$(staging_enabled)" == "true" ]] ;;
+    *) return 0 ;;
+  esac
+}
+staging_enabled() {
+  "$PYTHON" -c "import sys; sys.path.insert(0, '$REPO_ROOT'); from hpcdeploy.config import staging_enabled; print(str(staging_enabled()).lower())"
+}
+
 pull_state() {
   [[ "$EXEC_ID" == "local" ]] && return 0
+  uses_state || return 0
   aws s3 sync "s3://$(registry_bucket)/state/$EXEC_ID/" "$REPO_ROOT/state/" --only-show-errors || true
 }
 push_state() {
   [[ "$EXEC_ID" == "local" ]] && return 0
+  uses_state || return 0
   aws s3 sync "$REPO_ROOT/state/" "s3://$(registry_bucket)/state/$EXEC_ID/" --only-show-errors
 }
 trap push_state EXIT

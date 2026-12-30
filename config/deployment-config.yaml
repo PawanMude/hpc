@@ -25,6 +25,12 @@ fsx:
   storage_capacity_gib: 1200     # SCRATCH_2 allows 1200, 2400, then 2400-GiB increments
   mount_dir: /fsx
 
+pipeline:
+  # false = production-only proof of concept (no staging environment), chosen on 2026-12-30 to
+  # reduce cost. true = the full 19-stage flow: staging is deployed, validated and terminated
+  # through hpc-terminate before production. Run scripts/lib/gen_pipeline.py after changing it.
+  staging_enabled: false
+
 # Control plane (created once, never touched by environment termination)
 control_plane:
   stack_name: aws-hpc-control-plane

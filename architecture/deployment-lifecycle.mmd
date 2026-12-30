@@ -1,6 +1,8 @@
 flowchart TD
     A["1 Source"] --> B["2-4 Static validation, security checks, infrastructure tests"]
-    B --> C{"Budget gate: estimate within limit?"}
+    B --> S{"pipeline.staging_enabled?"}
+    S -- "false (current PoC setting)" --> P["Production readiness: same commit, staging skipped"]
+    S -- "true" --> C{"Budget gate: estimate within limit?"}
     C -- "no, and not approved" --> X["Stop: nothing created"]
     C -- "yes" --> D["5 Staging: network, FSx, monitoring, ParallelCluster"]
     D --> E["6-9 Validate cluster, Slurm job, FSx, GPU"]
@@ -9,7 +11,10 @@ flowchart TD
     G --> H["14 hpc-terminate staging destroy: dry run, own approval, typed confirmation"]
     H --> I{"15 Staging fully terminated and same commit?"}
     I -- "no" --> Y["Stop: production blocked"]
-    I -- "yes" --> J{"16 Manual production approval"}
-    J --> K["17 Production deployment from the same source revision"]
-    K --> L["18-19 Production validation and final evidence"]
+    I -- "yes" --> P
+    P --> J{"Manual production approval"}
+    J --> G2{"Budget gate: production estimate within limit?"}
+    G2 -- "no, and not approved" --> X
+    G2 -- "yes" --> K["Production deployment from the same source revision"]
+    K --> L["Production validation and final evidence"]
     L --> M["Production keeps running until a separate production destroy approval"]

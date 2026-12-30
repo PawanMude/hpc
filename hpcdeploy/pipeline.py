@@ -113,6 +113,20 @@ def verify_teardown_report(s3, kms, bucket: str, key_arn: str, deployment_id: st
     return json.loads(body)
 
 
+def production_readiness_without_staging(commit_sha: str) -> int:
+    """Production-only mode (pipeline.staging_enabled: false): no staging to verify."""
+    out = ROOT / "reports" / "production-readiness.md"
+    out.parent.mkdir(exist_ok=True)
+    out.write_text("# Production readiness: READY (staging skipped)\n\n"
+                   f"- Source commit: `{commit_sha}`\n- Checked: {utc_now()}\n"
+                   "- Staging is disabled in config/deployment-config.yaml (pipeline.staging_enabled: false) to reduce "
+                   "proof-of-concept cost. This production deployment is the first real deployment of this commit.\n"
+                   "- Static validation, security checks and infrastructure tests passed in this pipeline run.\n"
+                   "- Review reports/production-cost-estimate.md before approving.\n", encoding="utf-8")
+    print(out.read_text())
+    return 0
+
+
 def production_readiness(s3, kms, bucket: str, key_arn: str, commit_sha: str) -> int:
     dep = _read(_state("staging") / "deployment.json")["deployment_id"]
     manifest = _read(_state("staging") / "manifest.json")
@@ -150,6 +164,9 @@ def main(argv=None) -> int:
         return teardown_readiness(aws.client("s3"), bucket)
     if args.step == "trigger-staging-destroy":
         return trigger_staging_destroy(aws.client("codepipeline"), os.environ["PIPELINE_EXECUTION_ID"])
+    from .config import staging_enabled  # pylint: disable=import-outside-toplevel
+    if not staging_enabled():
+        return production_readiness_without_staging(os.environ.get("SOURCE_COMMIT_SHA", "unknown"))
     return production_readiness(aws.client("s3"), aws.client("kms"), bucket, os.environ["TEARDOWN_SIGNING_KEY_ARN"],
                                 os.environ["SOURCE_COMMIT_SHA"])
 

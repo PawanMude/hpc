@@ -85,9 +85,14 @@ Templates are linted with `cfn-lint` and validated with `aws cloudformation vali
 
 * CodePipeline V2, `ExecutionMode: QUEUED`, `DetectChanges: false`: pipelines only start when an
   operator starts them, because every run creates billable infrastructure.
+* `pipeline.staging_enabled` in `config/deployment-config.yaml` picks one of two generated shapes.
+  It is `false` for now to keep the proof of concept cheap: 9 stages, production readiness only
+  records the commit, and production is the first real deployment. With `true` the pipeline has 19
+  stages and production waits for a validated and fully terminated staging run.
 * All build stages consume the same `SourceArtifact`, so production deploys the identical commit that
-  passed staging; production readiness also compares the commit SHA in the staging manifest.
-* Stage 14 starts `aws-hpc-staging-destroy-pipeline` with V2 pipeline variables
+  passed the earlier stages; with staging on, production readiness also compares the commit SHA in
+  the staging manifest.
+* With staging on, stage 14 starts `aws-hpc-staging-destroy-pipeline` with V2 pipeline variables
   (`EXPECTED_DEPLOYMENT_ID`) and watches it for up to 55 minutes; re-running the stage resumes watching
   the same execution, so CodeBuild does not bill for hours while a human approves.
 * The budget gate fails the deploy stage when the estimate for the planned runtime exceeds the

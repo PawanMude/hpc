@@ -53,6 +53,8 @@ def validate(cfg: Dict[str, Any], env: str) -> None:
         errors.append("gpu.preferred_instance_type must be an NVIDIA G-family instance type")
     if gpu.get("max_count") != 1:
         errors.append("gpu.max_count must be 1 (one GPU node)")
+    if not isinstance(cfg.get("pipeline", {}).get("staging_enabled"), bool):
+        errors.append("pipeline.staging_enabled must be true or false")
     e = cfg.get("env", {})
     if e.get("environment") != env:
         errors.append(f"{env}-config.yaml must declare environment: {env}")
@@ -82,3 +84,8 @@ def other_env_cidrs_do_not_overlap(config_dir: pathlib.Path = CONFIG_DIR) -> boo
     a = ipaddress.ip_network(_load_yaml(config_dir / "staging-config.yaml")["vpc_cidr"])
     b = ipaddress.ip_network(_load_yaml(config_dir / "production-config.yaml")["vpc_cidr"])
     return not a.overlaps(b)
+
+
+def staging_enabled(config_dir: pathlib.Path = CONFIG_DIR) -> bool:
+    """Whether the pipeline deploys and terminates staging before production."""
+    return bool(_load_yaml(config_dir / "deployment-config.yaml").get("pipeline", {}).get("staging_enabled", True))

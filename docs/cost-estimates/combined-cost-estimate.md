@@ -1,7 +1,7 @@
 # Combined cost estimate (staging + production + control plane)
 
 - Pricing source: Price List bulk offer files snapshot (2026-12-29T18:40:00Z) (retrieved 2026-12-29T18:40:00Z)
-- Generated: 2026-12-29T19:25:11Z
+- Generated: 2026-12-30T03:58:36Z
 
 ## Per environment
 
@@ -17,9 +17,9 @@
 |---|---:|
 | KMS keys (registry encryption, manifest HMAC, teardown HMAC) | $3.00 |
 | S3 registry + artifacts (~2 GB, ~2,000 PUTs) | $0.06 |
-| CodeBuild general1.small minutes | $1.35 |
-| CodePipeline V2 action minutes | $0.34 |
-| **Total** | **$4.75** |
+| CodeBuild general1.small minutes | $0.75 |
+| CodePipeline V2 action minutes | $0.10 |
+| **Total** | **$3.91** |
 
 ## Runtime scenarios
 
@@ -37,6 +37,15 @@ The intended lifecycle never runs both environments together: staging is termina
 
 ## Typical proof-of-concept run
 
-Staging for 4 hours ($3.51) plus production for 24 hours with the GPU busy for 2 of them ($9.40) plus one month of control plane ($4.75).
+Current pipeline mode: **production only (staging disabled)** (config/deployment-config.yaml `pipeline.staging_enabled`).
+
+| | With staging (4 h) | Production only |
+|---|---:|---:|
+| Staging, 4 hours, GPU busy | $3.51 | $0.00 |
+| Production, 24 hours, GPU busy for 2 | $9.40 | $9.40 |
+| Control plane, one month | $4.75 | $3.91 |
+| **Total** | **$17.66** | **$13.31** |
+
+The control plane costs less without staging because each run uses about 150 build minutes instead of 270. The control-plane section above shows the current mode.
 
 Terminating production after the demonstration is what keeps the bill small: an idle production environment still costs $253.67 per month, most of it FSx storage.

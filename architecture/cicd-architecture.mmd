@@ -4,11 +4,11 @@ flowchart TB
     OP["Operator starts pipeline manually"] --> CP
     GH -- "CodeConnections" --> CP
     subgraph CTRL["Control plane (never deleted by environment termination)"]
-        CP["aws-hpc-deploy-pipeline<br/>CodePipeline V2, 19 stages"]
+        CP["aws-hpc-deploy-pipeline<br/>CodePipeline V2, 9 stages (19 with staging)"]
         CB1["CodeBuild static<br/>no infra permissions"]
         CB2["CodeBuild infra<br/>create only, cannot delete FSx"]
         CB3["CodeBuild validate<br/>SSM on project instances only"]
-        CB4["CodeBuild teardown trigger<br/>start staging destroy only"]
+        CB4["CodeBuild teardown trigger<br/>start staging destroy only<br/>(unused while staging is off)"]
         REG[("Manifest registry<br/>S3 + KMS HMAC signatures")]
     end
     CP --> CB1

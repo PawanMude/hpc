@@ -97,3 +97,21 @@ def test_live_failure_falls_back_to_snapshot():
     assert "snapshot" in rates["source"]
     with pytest.raises(LookupError):
         cost.get_rates(TYPES, pricing_client=fake, allow_snapshot=False)
+
+
+def test_skipping_staging_lowers_demo_cost(rates):
+    cfgs = {e: config.load(e) for e in ("staging", "production")}
+    ests = {e: cost.estimate_environment(c, rates) for e, c in cfgs.items()}
+    full = sum(cost.control_plane_monthly(rates, staging_enabled=True).values())
+    lean = sum(cost.control_plane_monthly(rates, staging_enabled=False).values())
+    assert lean < full
+    with_stg = cost.demo_cost(ests["staging"], ests["production"], full, True)
+    without = cost.demo_cost(ests["staging"], ests["production"], lean, False)
+    assert without["staging"] == 0
+    assert without["production"] == with_stg["production"]
+    assert without["total"] < with_stg["total"]
+    report = cost.combined_report(ests["staging"], ests["production"],
+                                  cost.control_plane_monthly(rates, staging_enabled=False), staging_enabled=False,
+                                  control_other_mode=cost.control_plane_monthly(rates, staging_enabled=True))
+    assert "production only (staging disabled)" in report
+    assert f"**${with_stg['total']:,.2f}**" in report and f"**${without['total']:,.2f}**" in report

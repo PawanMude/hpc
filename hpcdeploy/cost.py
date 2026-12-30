@@ -132,11 +132,12 @@ def environment_hourly(rates: Dict[str, Any], *, head_type: str, gpu_type: str, 
     return {k: round(v, 6) for k, v in items.items()}
 
 
-def control_plane_monthly(rates: Dict[str, Any], runs_per_month: int = 1) -> Dict[str, float]:
+def control_plane_monthly(rates: Dict[str, Any], runs_per_month: int = 1, staging_enabled: bool = True) -> Dict[str, float]:
     """Shared CI/CD control plane, billed once for both environments."""
     r = rates["rates"]
-    codebuild_minutes_per_run = 270    # see README: 19-stage deploy + staging destroy run
-    action_minutes_per_run = 270       # manual approvals are not billed
+    # 19-stage flow incl. the staging destroy run ~270 build minutes; production-only flow ~150.
+    codebuild_minutes_per_run = 270 if staging_enabled else 150
+    action_minutes_per_run = codebuild_minutes_per_run   # manual approvals are not billed
     billable_action_minutes = max(0, action_minutes_per_run * runs_per_month - r["codepipeline_v2_free_action_minutes_per_month"])
     return {
         "KMS keys (registry encryption, manifest HMAC, teardown HMAC)": 3 * r["kms_customer_managed_key_per_month"],
@@ -259,8 +260,22 @@ def environment_report(est: Dict[str, Any], cfg: Dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def combined_report(stg: Dict[str, Any], prd: Dict[str, Any], control: Dict[str, float]) -> str:
+def demo_cost(stg: Dict[str, Any], prd: Dict[str, Any], ctrl_month: float, staging_enabled: bool,
+              staging_hours: float = 4, production_hours: float = 24, busy_gpu_hours: float = 2) -> Dict[str, float]:
+    """Typical demonstration: optional staging run, then production with a short busy-GPU window."""
+    gpu_extra = prd["hourly_usd"] - prd["gpu_scaled_to_zero_hourly_usd"]
+    staging = runtime_cost(stg["hourly_usd"], staging_hours) if staging_enabled else 0.0
+    production = runtime_cost(prd["gpu_scaled_to_zero_hourly_usd"], production_hours) + runtime_cost(gpu_extra, busy_gpu_hours)
+    return {"staging": staging, "production": production, "control_plane": round(ctrl_month, 2),
+            "total": round(staging + production + ctrl_month, 2)}
+
+
+def combined_report(stg: Dict[str, Any], prd: Dict[str, Any], control: Dict[str, float],
+                    staging_enabled: bool = True, control_other_mode: Dict[str, float] = None) -> str:
     ctrl_month = sum(control.values())
+    other_month = sum((control_other_mode or control).values())
+    ctrl_with_staging = ctrl_month if staging_enabled else other_month
+    ctrl_without_staging = other_month if staging_enabled else ctrl_month
     lines = ["# Combined cost estimate (staging + production + control plane)", "",
              f"- Pricing source: {stg['pricing_source']} (retrieved {stg['pricing_retrieved_at']})",
              f"- Generated: {utc_now()}", "",
@@ -281,10 +296,18 @@ def combined_report(stg: Dict[str, Any], prd: Dict[str, Any], control: Dict[str,
     for label, hours in RUNTIMES:
         lines.append(f"| {label} | {_money(runtime_cost(stg['hourly_usd'], hours))} | {_money(runtime_cost(prd['hourly_usd'], hours))} | "
                      f"{_money(runtime_cost(both_h, hours))} | {_money(runtime_cost(prd['gpu_scaled_to_zero_hourly_usd'], hours))} |")
+    with_stg = demo_cost(stg, prd, ctrl_with_staging, True)
+    without = demo_cost(stg, prd, ctrl_without_staging, False)
+    mode = "production only (staging disabled)" if not staging_enabled else "staging then production"
     lines += ["", "## Typical proof-of-concept run", "",
-              f"Staging for 4 hours ({_money(runtime_cost(stg['hourly_usd'], 4))}) plus production for 24 hours with the GPU busy "
-              f"for 2 of them ({_money(runtime_cost(prd['gpu_scaled_to_zero_hourly_usd'], 24) + runtime_cost(prd['hourly_usd'] - prd['gpu_scaled_to_zero_hourly_usd'], 2))}) "
-              f"plus one month of control plane ({_money(ctrl_month)}).",
+              f"Current pipeline mode: **{mode}** (config/deployment-config.yaml `pipeline.staging_enabled`).", "",
+              "| | With staging (4 h) | Production only |", "|---|---:|---:|",
+              f"| Staging, 4 hours, GPU busy | {_money(with_stg['staging'])} | {_money(0)} |",
+              f"| Production, 24 hours, GPU busy for 2 | {_money(with_stg['production'])} | {_money(without['production'])} |",
+              f"| Control plane, one month | {_money(with_stg['control_plane'])} | {_money(without['control_plane'])} |",
+              f"| **Total** | **{_money(with_stg['total'])}** | **{_money(without['total'])}** |", "",
+              "The control plane costs less without staging because each run uses about 150 build minutes instead of 270. "
+              "The control-plane section above shows the current mode.",
               "", "Terminating production after the demonstration is what keeps the bill small: an idle production environment "
               f"still costs {_money(prd['gpu_scaled_to_zero_hourly_usd'] * HOURS_PER_MONTH)} per month, most of it FSx storage."]
     return "\n".join(lines) + "\n"
